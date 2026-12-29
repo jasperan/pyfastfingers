@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Stand-in for the typing test</title>
+<!-- Behaves like 10fastfingers.com where it matters: it shows a moving window of an endless text, one wrong
+     letter costs the whole word with its space, and the result counts up before it settles. -->
+<main id="main"></main>
+<script>
+  const seconds = Number(new URLSearchParams(location.search).get("seconds") || 3);
+  const pool = "the of year good first people überall niño don't end. war, more time under".split(" ");
+  const words = Array.from({ length: 4000 }, (_, i) => pool[(i * 7 + (i >> 3)) % pool.length]);
+  const main = document.getElementById("main");
+  main.innerHTML = `<div data-testid="word-box-words"></div><textarea data-testid="Typing-box-input"></textarea>`;
+  const box = main.querySelector("div");
+  const input = main.querySelector("textarea");
+  let word = 0, letter = 0, bad = false, right = 0, wrong = 0, started = false, firstShown = 0;
+
+  function show() {
+    // Lines of 12 words; the line before the current one stays on show.
+    firstShown = Math.max(0, Math.floor(word / 12) - 1) * 12;
+    box.replaceChildren();
+    for (const w of words.slice(firstShown, firstShown + 48)) {
+      for (const text of [w, " "]) box.append(Object.assign(document.createElement("span"), { textContent: text }));
+    }
+  }
+
+  function finish() {
+    const wpm = Math.round(((right / 5) * 60) / seconds);
+    const accuracy = Math.round((100 * right) / (right + wrong || 1));
+    main.innerHTML = `<div data-testid="typing-test-result-root"></div>`;
+    let step = 0;
+    const timer = setInterval(() => {
+      step += 0.1;
+      const n = (x) => Math.round(x * Math.min(step, 1));
+      const raw = Math.round((((right + wrong) / 5) * 60) / seconds);
+      main.firstChild.innerText =
+        `WORDS PER MINUTE\n${n(wpm)}\nwpm\nACCURACY\n${n(accuracy)}%\nRAW\n${raw}\n${right}\n${wrong}\nLANGUAGE\nEN`;
+      if (step >= 1) clearInterval(timer);
+    }, 100);
+  }
+
+  input.addEventListener("beforeinput", (event) => {
+    event.preventDefault();
+    if (!started) setTimeout(finish, seconds * 1000);
+    started = true;
+    const full = words[word] + " ";
+    bad ||= event.data !== full[letter];
+    if (++letter === full.length) {
+      if (bad) wrong += letter; else right += letter;
+      word++, (letter = 0), (bad = false);
+      if (word % 12 === 0) show();
+    }
+  });
+  document.addEventListener("keydown", () => input.focus());
+  show();
+</script>
