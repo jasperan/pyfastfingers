@@ -8,7 +8,7 @@ ask for, and shows what the site made of it.
 ```console
 $ pyfastfingers --wpm 120 --accuracy 94
 asked    120 wpm   94%
-scored   121 wpm   94%  (604 keystrokes right, 40 wrong)
+scored   121 wpm   94%  (605 keystrokes right, 40 wrong)
 ```
 
 It is a small, readable example of driving a live web page with [Selenium](https://www.selenium.dev) against the clock.
@@ -33,26 +33,36 @@ pyfastfingers --language spanish --advanced          # the 1000 most common Span
 pyfastfingers --headless --screenshot result.png     # no window, keep the result page
 ```
 
-The language is the word in the address of the test, such as `spanish` in
-`https://10fastfingers.com/typing-test/spanish`. The test takes a minute. With a visible browser the result stays on screen
-until you press Enter.
+The test takes a minute. In a terminal, the visible browser stays open until you press Enter.
+
+<details><summary>Languages</summary>
+
+albanian, arabic, armenian, azerbaijani, bengali, bulgarian, catalan, croatian, czech, danish, dutch, english, esperanto,
+estonian, filipino, finnish, french, galician, georgian, german, greek, hebrew, hindi, hungarian, icelandic, indonesian,
+italian, japanese, korean, kurdish, latvian, lithuanian, macedonian, malagasy, malayalam, malaysian, norwegian, pashto,
+persian, polish, portuguese, romanian, russian, serbian, simplified-chinese, slovak, slovenian, spanish, swedish, thai,
+traditional-chinese, turkish, ukrainian, urdu, vietnamese
+
+These are the names in the addresses of the site, as in `https://10fastfingers.com/typing-test/spanish`.
+
+</details>
 
 ## How close it gets
 
-Single runs on a busy 30-core Linux server, headless Chrome 159:
+Single runs in headless Chrome 159 on a Linux server:
 
 | Asked | Scored | Test |
 |---|---|---|
 | 100 wpm, 100% | 102 wpm, 100% | Japanese |
 | 120 wpm, 94% | 121 wpm, 94% | English |
-| 400 wpm, 100% | 400 wpm, 100% | Russian |
-| 1000 wpm, 100% | 399 wpm, 100% | English |
+| 400 wpm, 100% | 399 wpm, 100% | Russian |
 
-About 400 wpm was the limit there: every word is a round trip to the browser.
+400 wpm is the most you can ask for. The site stops counting after about 2000 characters, however fast they come, and words
+typed wrong use them up too: at 90% accuracy the limit is 360 wpm.
 
 ## How it works
 
-- **Speed.** Every key has its own due time, counted from the first one, so a slow moment is caught up instead of adding up.
+- **Speed.** Every key has its own due time, counted from the first key, so a slow moment is caught up instead of adding up.
   A word goes to the browser as one message with the pauses in it.
 - **Accuracy.** On this site one wrong letter costs the whole word and the space after it. The program spends its mistakes a word
   at a time, by hitting a neighbouring key, and types faster to make up for the words that will not count.
@@ -64,7 +74,8 @@ All of it is in [`pyfastfingers.py`](pyfastfingers.py).
 ## What it does not do
 
 It plays as a guest, whose results the site does not save or rank. The browser can reach 10fastfingers.com and nothing else, so
-a run loads no ads and is not counted among the visitors or the tests taken. It does not hide that Chrome is automated.
+a run loads no ads and does not reach the site's own counters of people online and tests taken. For the same reason it does not
+work through a proxy. It does not hide that Chrome is automated.
 
 The 2019 version could also log in, join competitions and multiplayer races, and play in a loop. Those are gone on purpose: they
 put a program's scores in front of people who typed theirs. Remove `FINGERS_EMAIL` and `FINGERS_PASSWORD` from your
