@@ -1,192 +1,274 @@
-from selenium import webdriver
-import time 
-from sys import exit
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.common.by import By
-from selenium.common.exceptions import TimeoutException
-import random
+"""Plays the 10fastfingers.com typing test at the speed and accuracy you ask for."""
+
+from __future__ import annotations
+
+import argparse
 import os
+import re
+import shutil
+import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from selenium import webdriver
+from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.webdriver.support.wait import WebDriverWait
+
+SITE = "https://10fastfingers.com"
+# Everything else is out of reach for the browser: ads and trackers, but also the counters of
+# visitors and tests taken, which should count people.
+ALLOWED_HOSTS = ("10fastfingers.com",)
+
+INPUT = '[data-testid="Typing-box-input"]'
+WORDS = '[data-testid="word-box-words"]'
+RESULT = '[data-testid="typing-test-result-root"]'
+
+LOAD_TIMEOUT = 30
+SETTLE_TIME = 1.5
+TEST_TIMEOUT = 180  # the test takes 60 seconds
+KEYBOARD = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
 
 
-
-def soloplayer(mode, driver, num_iterations=140):
-	print('Starting normal mode')
-	if mode == 'normal':
-		driver.get('https://10fastfingers.com/typing-test/english')
-	elif mode == 'advanced':
-		driver.get('https://10fastfingers.com/advanced-typing-test/english')
-	time.sleep(2)
-	n = driver.find_element_by_id('row1')
-	children_xpath = n.find_elements_by_xpath('.//*')
-	print('Size of words: %d' % len(children_xpath))
-	words = list()
-	if num_iterations == 140:
-		for i in range(len(children_xpath)):
-			words.append(driver.find_element_by_xpath('//*[@id="row1"]/span[%s]' % str(i+1)).get_attribute('innerHTML'))
-			print('Reading %d' % i)
-			if i < int(len(children_xpath)/3):
-				print('_' * (i+1))
-			elif i > int(len(children_xpath)/3) and i < int(2*len(children_xpath)/3):
-				print('+' * (i+1))
-			else:
-				print('*' * (i+1))
-	else:
-		for i in range(num_iterations):
-			words.append(driver.find_element_by_xpath('//*[@id="row1"]/span[%s]' % str(i+1)).get_attribute('innerHTML'))
-			print('Reading %d' % i)
-			if i < int(num_iterations/3):
-				print('_' * (i+1))
-			elif i > int(num_iterations/3) and i < int(2*num_iterations/3):
-				print('+' * (i+1))
-			else:
-				print('*' * (i+1))
+class PlayError(Exception):
+    """Something the user should read."""
 
 
-	print('Finished reading!')
-
-	print(words)
-
-	for i in range(len(words)):
-		number = random.uniform(0,1)
-		if number <= 0.035:
-			# input_field = driver.find_element_by_id('inputfield').send_keys(str(hex(id(number))) + ' ')
-			driver.find_element_by_id('inputfield').send_keys('oops')
-			driver.find_element_by_id('inputfield').send_keys(' ')
-		else:
-			driver.find_element_by_id('inputfield').send_keys(words[i])
-			driver.find_element_by_id('inputfield').send_keys(' ')
-
-		time.sleep(.55)
+@dataclass
+class Score:
+    wpm: int
+    accuracy: int
+    right: int  # keystrokes
+    wrong: int
 
 
-# WIP: does not detect field multiplayer_input
-def multiplayer(driver):
-	print('Starting multiplayer mode')
-
-	driver.get('https://10fastfingers.com/multiplayer')
-
-	time.sleep(5)
-	close_cookies = driver.find_element_by_id('CybotCookiebotDialogBodyLevelButtonAccept')
-	close_cookies.click()
-	username_input = driver.find_element_by_name('username')
-	enter_button = driver.find_element_by_xpath('//*[@id="auth"]/input[2]')
-	username_input.send_keys('jasperan')
-	enter_button.click()
-	multiplayer_input = driver.find_element_by_xpath('//*[@id="game"]/div[3]/div[2]/div[2]/div[1]/input')
-	time.sleep(10) # Wait for the game to start
-	words = list()
-	for i in range(num_iterations):
-		try:
-			multiplayer_input.send_keys(driver.find_element_by_xpath('//*[@id="game"]/div[3]/div[2]/div[1]/div/span[%s] % (i+1)') + ' ')
-		except Exception:
-			print('Not more words found. You probably won ;)')
+# --- what to type -----------------------------------------------------------
 
 
-def train(driver, groups, category=0):
-	time.sleep(2)
-	for i in range(category,2):
-		for j in range(groups,10):
-			for k in range(0, 7):
-				driver.get('https://10fastfingers.com/top1000/english/sc-%s%s%s/' % (str(i), str(j), str(k)))
-				n = driver.find_element_by_id('row1')
-				children_xpath = n.find_elements_by_xpath('.//*')
-				print('Size of words: %d' % len(children_xpath))
-				soloplayer('special_mode', driver, errors_boolean, len(children_xpath))
+class Typist:
+    """Decides which words to get wrong.
+
+    One wrong letter costs the whole word and the space after it, so accuracy is a budget of
+    keystrokes that is spent a word at a time.
+    """
+
+    def __init__(self, accuracy: float):
+        self.error_rate = 1 - accuracy
+        self.total = self.wrong = 0
+
+    def type(self, word: str) -> str:
+        cost = len(word)
+        self.total += cost
+        if self.wrong + cost / 2 < self.error_rate * self.total and word[0].isalpha():
+            self.wrong += cost
+            middle = (len(word.rstrip()) - 1) // 2
+            return word[:middle] + neighbour(word[middle]) + word[middle + 1 :]
+        return word
 
 
-
-def do_login(driver):
-	driver.get('https://10fastfingers.com/login')
-
-	placeholder = driver.find_element_by_xpath('/html/body')
-	email = driver.find_element_by_xpath('//*[@id="UserEmail"]')
-	password = driver.find_element_by_xpath('//*[@id="UserPassword"]')
-	email.send_keys(os.environ['FINGERS_EMAIL'])
-	password.send_keys(os.environ['FINGERS_PASSWORD'])
-	login_button = driver.find_element_by_id('login-form-submit')
-	login_button.click()
-	# Login complete
-	time.sleep(2)
+def neighbour(letter: str) -> str:
+    """A key next to the right one."""
+    for row in KEYBOARD:
+        if (i := row.find(letter.lower())) >= 0:
+            return row[i - 1] if i else row[1]
+    return "x"
 
 
+class Words:
+    """The endless text of the test, of which the page shows only the next few lines."""
 
-def competition(driver):
-	time.sleep(2)
-	driver.get('https://10fastfingers.com/competitions')
+    def __init__(self) -> None:
+        self.ahead = ""
 
-	num_available_competitions = len(driver.find_element_by_xpath('//*[@id="join-competition-table"]/tbody').find_elements_by_xpath('.//*'))
-	print('Available competitions: %d' % num_available_competitions)
-	while True:
-		for i in range(num_available_competitions):
-			for j in range(5):
-				driver.get('https://10fastfingers.com/competitions')
-				driver.find_element_by_xpath('//*[@id="join-competition-table"]/tbody/tr[%s]/td[2]/a' % str(i+1)).click()
-				soloplayer('special', driver)
+    def see(self, shown: str) -> None:
+        """Take in what the page shows now: some typed words, then those still to come."""
+        start = shown.find(self.ahead)
+        if start < 0:
+            raise PlayError("lost the place in the text, the page shows other words than before")
+        self.ahead = shown[start:]
 
-
-
-
-
-def wait():
-	while True:
-		time.sleep(1)
-
+    def next(self) -> str:
+        """The next word with the space after it."""
+        word = re.match(r"\S+\s*|\s+", self.ahead)
+        if not word:
+            raise PlayError("the page ran out of words")
+        self.ahead = self.ahead[word.end() :]
+        return word[0]
 
 
-def main():
-	driver = webdriver.Chrome()
-
-	mode = input('Please, introduce which mode you want to play: (normal/advanced/multiplayer/train/spam_normal/spam_advanced/competition) ')
-	groups = ''
-	category = ''
-	num_games = ''
-
-	if mode == 'train':
-		groups = input('Which level group do you want to start at? ')
-		category = input('Category? (0/1) ')
-		try:
-			groups = int(groups)
-			category = int(category)
-		except ValueError:
-			print('Invalid number')
-			exit(-1)
-	elif mode == 'spam_normal' or mode == 'spam_advanced':
-		try:
-			num_games = int(input('How many games do you want to play? '))
-		except ValueError:
-			print('Invalid number of games')
-			exit(-1)
+# --- the page ---------------------------------------------------------------
 
 
+class Page:
+    def __init__(self, driver: webdriver.Chrome, url: str):
+        self.driver = driver
+        try:
+            driver.get(url)
+            self.input = WebDriverWait(driver, LOAD_TIMEOUT).until(
+                lambda d: self.words() and d.find_element("css selector", INPUT)
+            )
+        except TimeoutException as e:
+            raise PlayError(
+                f"no typing test at {url} (page title: {driver.title!r}). "
+                "The site may be down, may have changed or may be asking for a captcha"
+            ) from e
+
+        if urlsplit(driver.current_url).path != urlsplit(url).path:
+            raise PlayError(f"the site has no typing test at {url}, check the language")
+
+    def words(self) -> str | None:
+        """The text on show, or None once the test is over."""
+        return self._text(WORDS, "textContent")
+
+    def press(self, keys: str, pauses: list[float]) -> None:
+        """Wait ``pauses[i]`` seconds, then press ``keys[i]``; all in one message to the browser."""
+        actions = webdriver.ActionChains(self.driver, duration=0)
+        for key, pause in zip(keys, pauses, strict=True):
+            if pause > 0:
+                actions.pause(pause)
+            actions.send_keys(key)
+        actions.perform()
+
+    def score(self) -> Score:
+        """Read the result once its numbers have stopped counting up."""
+        before, deadline = None, time.monotonic() + LOAD_TIMEOUT
+        while time.monotonic() < deadline:
+            text = self._text(RESULT, "innerText")
+            if text and text == before:
+                return read_score(text)
+            before = text
+            time.sleep(SETTLE_TIME)
+        raise PlayError("the test ended, but the page shows no result")
+
+    def _text(self, selector: str, kind: str) -> str | None:
+        return self.driver.execute_script(
+            "return document.querySelector(arguments[0])?.[arguments[1]] ?? null", selector, kind
+        )
 
 
-	if mode == 'normal' or mode == 'advanced':
-		soloplayer(mode, driver, 105) # 105 to play only 105 words instead of the whole set
-	elif mode == 'multiplayer':
-		multiplayer(driver)
-	elif mode == 'train':
-		do_login(driver)
-		train(driver, groups, category)
-	elif mode == 'spam_normal':
-		do_login(driver)
-		for i in range(num_games):
-			soloplayer('normal', driver, 105)
-	elif mode == 'spam_advanced':
-		do_login(driver)
-		for i in range(num_games):
-			soloplayer('advanced', driver, 105)
-	elif mode == 'competition':
-		do_login(driver)
-		competition(driver)
-	else:
-		print('Something went wrong. Exiting...')
-		exit(-1)
-
-	wait()
+def read_score(text: str) -> Score:
+    found = re.search(
+        r"WORDS PER MINUTE\s+(\d+).*?ACCURACY\s+(\d+)\s*%.*?RAW\s+\d+\s+(\d+)\s+(\d+)", text, re.S
+    )
+    if not found:
+        raise PlayError(f"cannot read the result: {text[:200]!r}")
+    return Score(*map(int, found.groups()))
 
 
+def open_browser(headless: bool) -> webdriver.Chrome:
+    os.environ.setdefault("SE_AVOID_STATS", "true")  # Selenium reports usage by default
+    options = webdriver.ChromeOptions()
+    options.add_argument("--lang=en")
+    options.add_argument("--window-size=1280,900")
+    excluded = "".join(f" , EXCLUDE {host}" for host in ALLOWED_HOSTS)
+    options.add_argument(f"--host-resolver-rules=MAP * ~NOTFOUND{excluded}")
+    if headless:
+        options.add_argument("--headless=new")
+    try:
+        return webdriver.Chrome(options=options)
+    except WebDriverException as e:
+        hint = "" if headless else ". On a machine without a screen, add --headless"
+        raise PlayError(f"cannot start Chrome: {reason(e)}{hint}") from e
 
-if __name__ == '__main__':
 
-	main()
+def reason(error: WebDriverException) -> str:
+    """The first sentence; the rest is about driver logs and documentation."""
+    return re.split(r"\.? *(?:\n|Examine |; For )", error.msg or "unknown reason")[0]
+
+
+# --- playing ----------------------------------------------------------------
+
+
+def play(page: Page, wpm: float, accuracy: float) -> Iterator[tuple[float, str]]:
+    """Type until the test is over. Yields the seconds since the start and each word typed."""
+    # Only correct words count towards the score, so type faster to make up for the wrong ones.
+    gap = 12 / (wpm / accuracy)  # a "word" is five keystrokes: 60 s / 5 = 12
+    words, typist = Words(), Typist(accuracy)
+    start = due = time.monotonic()
+    while (shown := page.words()) is not None:
+        if time.monotonic() - start > TEST_TIMEOUT:
+            raise PlayError(f"the test did not end after {TEST_TIMEOUT} seconds")
+        words.see(shown)
+        keys = typist.type(words.next())
+        # Every key has its moment, counted from the start, so that delays do not add up.
+        clock = time.monotonic()
+        pauses = []
+        for _ in keys:
+            pauses.append(max(0.0, due - clock))
+            clock = max(clock, due)
+            due += gap
+        page.press(keys, pauses)
+        yield time.monotonic() - start, keys
+
+
+def test_url(language: str, advanced: bool) -> str:
+    path = "" if language == "english" else f"/{language}"
+    return f"{SITE}/typing-test{path}{'#advanced' if advanced else ''}"
+
+
+def number(low: float, high: float):
+    def parse(value: str) -> float:
+        try:
+            result = float(value)
+        except ValueError:
+            result = float("nan")
+        if not low <= result <= high:
+            raise argparse.ArgumentTypeError(f"{value!r} is not a number from {low} to {high}")
+        return result
+
+    return parse
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="pyfastfingers", description=__doc__)
+    p.add_argument("--wpm", type=number(1, 1000), default=80, help="words per minute to score (default: 80)")
+    p.add_argument("--accuracy", type=number(10, 100), default=100, help="percent to score (default: 100)")
+    p.add_argument("--language", default="english", help="as in the site's address, e.g. spanish")
+    p.add_argument("--advanced", action="store_true", help="the test with the 1000 most common words")
+    p.add_argument("--headless", action="store_true", help="do not show the browser")
+    p.add_argument("--screenshot", type=Path, metavar="FILE", help="save the result page as a PNG")
+    p.add_argument("--version", action="version", version=f"%(prog)s {version('pyfastfingers')}")
+    args = p.parse_args(argv)
+    try:
+        return run(args)
+    except PlayError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except WebDriverException as e:
+        print(f"error: lost the browser: {reason(e)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+
+
+def run(args: argparse.Namespace) -> int:
+    live = sys.stderr.isatty()
+    driver = open_browser(args.headless)
+    try:
+        page = Page(driver, test_url(args.language.lower(), args.advanced))
+        tail = ""
+        for seconds, keys in play(page, args.wpm, args.accuracy / 100):
+            if live:
+                tail = (tail + keys)[-min(50, max(1, shutil.get_terminal_size().columns - 10)) :]
+                print(f"\r\033[K{seconds:4.0f} s  {tail}", end="", file=sys.stderr, flush=True)
+        if live:
+            print("\r\033[K", end="", file=sys.stderr)
+        score = page.score()
+        keystrokes = f"{score.right} keystrokes right, {score.wrong} wrong"
+        print(f"asked   {args.wpm:4g} wpm  {args.accuracy:3g}%")
+        print(f"scored  {score.wpm:4} wpm  {score.accuracy:3}%  ({keystrokes})")
+        if args.screenshot:
+            driver.save_screenshot(str(args.screenshot))
+        if not args.headless and sys.stdin.isatty():
+            input("Press Enter to close the browser. ")
+    finally:
+        driver.quit()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
